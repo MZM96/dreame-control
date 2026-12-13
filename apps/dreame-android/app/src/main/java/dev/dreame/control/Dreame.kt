@@ -63,6 +63,8 @@ data class Note(val text: String, val error: Boolean)
 class Dreame(private val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val washLoopActive = MutableStateFlow(false)
+    val washLoopProgress = MutableStateFlow(WashLoopProgress())
+    val washLoopStop = MutableStateFlow(false)
     val prefs = Prefs(context)
     private val sessionFile = File(context.filesDir, "session.json").path
 
@@ -166,6 +168,7 @@ class Dreame(private val context: Context) {
     }
 
     fun connect(device: Device) {
+        if (washLoopActive.value) { note("请先停止循环清洗", true); return }
         val a = account ?: return
         prefs.device = device.did
         val shown = device.name.ifBlank { device.model }
@@ -190,11 +193,13 @@ class Dreame(private val context: Context) {
     }
 
     fun switchRobot() {
+        if (washLoopActive.value) { note("请先停止循环清洗", true); return }
         stopFollowing()
         _screen.value = Screen.Pick(devices)
     }
 
     fun signOut() {
+        if (washLoopActive.value) { note("请先停止循环清洗", true); return }
         stopFollowing()
         account?.logout()
         File(sessionFile).delete()
@@ -283,12 +288,12 @@ class Dreame(private val context: Context) {
     fun onBackground() {
         foreground = false
         val job = _status.value?.jobActive == true
-        if (!(job && prefs.notify)) stopFollowing()
+        if (!washLoopActive.value && !(job && prefs.notify)) stopFollowing()
     }
 
     /** The job ended while only [FollowService] kept the app following. */
     fun onServiceDone() {
-        if (!foreground) stopFollowing()
+        if (!foreground && !washLoopActive.value) stopFollowing()
     }
 
     // ---- commands ----
@@ -314,6 +319,7 @@ class Dreame(private val context: Context) {
 
     /** Sends a room change, a map edit. Returns through `done` whether it was saved. */
     fun saveRooms(what: String, done: (Boolean) -> Unit = {}, block: suspend (HomeRobot) -> HomeMap) {
+        if (washLoopActive.value) { done(false); return }
         val r = robot ?: return
         _busy.value = _busy.value + what
         scope.launch {
