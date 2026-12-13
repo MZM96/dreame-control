@@ -172,6 +172,9 @@ fun RobotScreen(dreame: Dreame, onBack: () -> Unit) {
                 if (features.selfWash) {
                     WashLoopPanel(dreame)
                 }
+                if (features.autoEmpty && features.selfWash) {
+                    EmptyLoopPanel(dreame)
+                }
                 set.autoEmptyEvery?.let { n ->
                     Text(stringResource(R.string.auto_empty_every), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 12.dp))
                     StepSlider(n.toInt(), 1..10, !locked, format = { resources.getQuantityString(R.plurals.cleanings_count, it, it) }) {

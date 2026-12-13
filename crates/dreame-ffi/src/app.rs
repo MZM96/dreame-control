@@ -889,6 +889,10 @@ impl HomeRobot {
         Ok(())
     }
 
+    pub async fn empty_loop_guard(&self) -> Result<Vec<i64>> {
+        Ok(self.inner.robot().read_empty_loop_guard().await?)
+    }
+
     pub async fn wash_loop_guard(&self) -> Result<Vec<i64>> {
         Ok(self.inner.robot().read_wash_loop_guard().await?)
     }

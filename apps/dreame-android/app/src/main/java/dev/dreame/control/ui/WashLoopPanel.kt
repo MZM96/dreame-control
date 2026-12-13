@@ -29,14 +29,14 @@ internal fun WashLoopPanel(dreame: Dreame) {
     var reading by remember { mutableStateOf(false) }
     var count by remember { mutableStateOf(1) }
     var ask by remember { mutableStateOf(false) }
-    Section("高级滚筒清洗 V0.3（实验）")
+    Section("高级滚筒清洗 V0.4（实验）")
     Text("启动后可返回桌面、切换应用或锁屏，通知栏显示进度。请在现场监督。强制停止应用或系统终止进程后不会自动恢复。")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
         listOf(1, 3, 5).forEach { n ->
             OutlinedButton(onClick = { count = n }, enabled = !active) { Text(if ((if (active) progress.target else count) == n) "✓ ${n}次" else "${n}次") }
         }
     }
-    Text("已完成 ${progress.completed} / ${if (active || progress.target > 0) progress.target else count} 轮 · ${progress.text}")
+    if (!progress.empty) Text("已完成 ${progress.completed} / ${if (progress.target > 0) progress.target else count} 轮 · ${progress.text}")
     OutlinedButton(enabled = !active && !reading && busy.isEmpty(), onClick = {
         val r = dreame.robot ?: return@OutlinedButton
         reading = true
@@ -53,11 +53,11 @@ internal fun WashLoopPanel(dreame: Dreame) {
         }
     }) { Text(if (reading) "读取中…" else "只读诊断") }
     if (diagnosticText.isNotBlank() && !active) Text(diagnosticText)
-    val shown = if (active || diagnostic.isBlank()) progress.diagnostic else diagnostic
+    val shown = if (!progress.empty && (active || diagnostic.isBlank())) progress.diagnostic else diagnostic
     if (shown.isNotBlank()) Text(shown)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { ask = true }, enabled = !active && !reading && busy.isEmpty()) { Text("开始循环") }
-        OutlinedButton(onClick = { dreame.washLoopStop.value = true }, enabled = active && !stopping) { Text("本轮后停止") }
+        OutlinedButton(onClick = { dreame.washLoopStop.value = true }, enabled = active && !progress.empty && !stopping) { Text("本轮后停止") }
     }
     if (ask) AlertDialog(onDismissRequest = { ask = false }, title = { Text("确认后台循环清洗") },
         text = { Text("请检查清水、污水箱、基站及滚筒，确保现场有人。最多清洗 $count 次；可以离开页面，通知栏可停止后续循环。") },

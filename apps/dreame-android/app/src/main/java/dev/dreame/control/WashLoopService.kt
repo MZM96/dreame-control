@@ -14,12 +14,14 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import dev.dreame.control.ui.EmptyGuard
+import dev.dreame.control.ui.EmptyRoundTracker
 import dev.dreame.control.ui.WashGuard
 import dev.dreame.control.ui.WashRoundTracker
 import kotlinx.coroutines.*
 import uniffi.dreame_ffi.StationAction
 
-data class WashLoopProgress(val target: Int = 0, val completed: Int = 0, val text: String = "待机", val diagnostic: String = "")
+data class WashLoopProgress(val target: Int = 0, val completed: Int = 0, val text: String = "待机", val diagnostic: String = "", val empty: Boolean = false)
 
 /** Explicitly started bounded foreground service; never restarts after a process death. */
 class WashLoopService : Service() {
@@ -39,7 +41,10 @@ class WashLoopService : Service() {
         if (ownsLoop) return START_NOT_STICKY
         val target = intent?.getIntExtra("count", 0) ?: 0
         val r = dreame.robot
-        if (!dreame.washLoopActive.value || target !in listOf(1, 3, 5) || r == null || !dreame.features.value.selfWash) {
+        val empty = intent?.getBooleanExtra("empty", false) == true
+        val valid = if (empty) target in 1..3 && dreame.features.value.autoEmpty && dreame.features.value.selfWash
+            else target in listOf(1, 3, 5) && dreame.features.value.selfWash
+        if (!dreame.washLoopActive.value || !valid || r == null) {
             if (dreame.washLoopActive.value) {
                 ownsLoop = true
                 update("无法启动后台任务")
@@ -72,6 +77,53 @@ class WashLoopService : Service() {
                         dreame.washLoopProgress.value = dreame.washLoopProgress.value.copy(diagnostic = it.summary())
                         it.checkSafe()
                     }
+                }
+                if (empty) {
+                    suspend fun emptySnapshot(): EmptyGuard {
+                        assertDevice()
+                        return withTimeout(25_000) { EmptyGuard(r.emptyLoopGuard()) }.also {
+                            assertDevice()
+                            dreame.washLoopProgress.value = dreame.washLoopProgress.value.copy(diagnostic = it.summary())
+                            it.checkSafe()
+                        }
+                    }
+                    withTimeout(15 * 60_000L) {
+                        repeat(target) { index ->
+                            if (stopped()) return@withTimeout
+                            check(emptySnapshot().ready()) { "基站未就绪或集尘不可用" }
+                            if (stopped()) return@withTimeout
+                            assertDevice()
+                            update("启动第 ${index + 1}/$target 次集尘")
+                            withTimeout(25_000) { r.station(StationAction.EMPTY_BIN) }
+                            val tracker = EmptyRoundTracker()
+                            withTimeout(180_000L) {
+                                val start = android.os.SystemClock.elapsedRealtime()
+                                while (true) {
+                                    val s = emptySnapshot()
+                                    val done = tracker.observe(s)
+                                    if (!tracker.seenActive) check(android.os.SystemClock.elapsedRealtime() - start < 45_000L) { "未确认集尘启动；不重发" }
+                                    update(if (stopped()) "本轮结束后停止" else if (tracker.seenActive) "集尘中/确认结束" else "等待集尘启动")
+                                    if (done) break
+                                    delay(1_500L)
+                                }
+                            }
+                            dreame.washLoopProgress.value = dreame.washLoopProgress.value.copy(completed = index + 1)
+                            update("已完成 ${index + 1} 次集尘")
+                            if (stopped()) return@withTimeout
+                            if (index + 1 < target) {
+                                // Conservative experimental floor, not a manufacturer duty-cycle rating.
+                                repeat(12) { tick ->
+                                    if (stopped()) return@withTimeout
+                                    update("冷却中 · 剩余 ${120 - tick * 10} 秒")
+                                    delay(10_000L)
+                                    if (stopped()) return@withTimeout
+                                    check(emptySnapshot().ready()) { "冷却期间状态变化；不再启动" }
+                                }
+                            }
+                        }
+                    }
+                    update(if (stopped()) "已停止后续集尘" else "已完成 ${dreame.washLoopProgress.value.completed} 次集尘")
+                    return@launch
                 }
                 withTimeout(45 * 60_000L) {
                     repeat(target) { index ->
@@ -139,7 +191,7 @@ class WashLoopService : Service() {
         val stop = PendingIntent.getService(this, 311, Intent(this, WashLoopService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("滚筒循环清洗 ${p.completed}/${p.target}")
+            .setContentTitle("${if (p.empty) "循环集尘" else "滚筒循环清洗"} ${p.completed}/${p.target}")
             .setContentText(p.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(p.text))
             .setProgress(p.target.coerceAtLeast(1), p.completed, false)
@@ -169,22 +221,23 @@ class WashLoopService : Service() {
         private const val CHANNEL = "aqua_wash_loop"
         private const val ID = 310
         private const val STOP = "dev.dreame.control.aquaadvanced.STOP_LOOP"
-        fun start(context: Context, dreame: Dreame, count: Int) {
-            if (dreame.washLoopActive.value || !dreame.foreground || dreame.busy.value.isNotEmpty() || dreame.robot == null || count !in listOf(1, 3, 5)) return
+        fun start(context: Context, dreame: Dreame, count: Int, empty: Boolean = false) {
+            val valid = if (empty) count in 1..3 && dreame.features.value.autoEmpty && dreame.features.value.selfWash else count in listOf(1, 3, 5) && dreame.features.value.selfWash
+            if (dreame.washLoopActive.value || !dreame.foreground || dreame.busy.value.isNotEmpty() || dreame.robot == null || !valid) return
             val manager = context.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "滚筒循环清洗", NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, "基站循环任务", NotificationManager.IMPORTANCE_LOW))
             if (!Notifier.allowed(context) || !manager.areNotificationsEnabled() || manager.getNotificationChannel(CHANNEL).importance == NotificationManager.IMPORTANCE_NONE) {
-                dreame.washLoopProgress.value = WashLoopProgress(count, text = "请在系统设置中开启本应用的通知权限及滚筒循环清洗通知")
+                dreame.washLoopProgress.value = WashLoopProgress(count, text = "请在系统设置中开启本应用的通知权限及滚筒循环清洗通知", empty = empty)
                 return
             }
-            dreame.washLoopProgress.value = WashLoopProgress(count, text = "正在启动后台服务")
+            dreame.washLoopProgress.value = WashLoopProgress(count, text = "正在启动后台服务", empty = empty)
             dreame.washLoopStop.value = false
             dreame.washLoopActive.value = true
             try {
-                ContextCompat.startForegroundService(context, Intent(context, WashLoopService::class.java).putExtra("count", count))
+                ContextCompat.startForegroundService(context, Intent(context, WashLoopService::class.java).putExtra("count", count).putExtra("empty", empty))
             } catch (_: Exception) {
                 dreame.washLoopActive.value = false
-                dreame.washLoopProgress.value = WashLoopProgress(count, text = "无法启动后台服务")
+                dreame.washLoopProgress.value = WashLoopProgress(count, text = "无法启动后台服务", empty = empty)
             }
         }
     }
