@@ -112,7 +112,7 @@ internal fun WashLoopPanel(dreame: Dreame) {
             }
         }
     }
-    Section("高级滚筒清洗（实验）")
+    Section("高级滚筒清洗 V0.2.1（实验）")
     Text("保持此页面在前台并在现场监督。离开页面不再启动新一轮。停止按钮不会强制中断已开始的清洗。")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
         listOf(1, 3, 5).forEach { n ->

@@ -3,6 +3,9 @@ on:
   push:
     branches: [aqua-advanced]
   workflow_dispatch:
+concurrency:
+  group: aqua-advanced-build
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -26,6 +29,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
       - name: Android SDK and NDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION"
@@ -38,17 +42,26 @@ jobs:
       - name: Build APK
         working-directory: apps/dreame-android
         run: |
-          bash ./gradlew --no-daemon assembleDebug
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if bash ./gradlew --no-daemon --max-workers=2 assembleDebug -PappVersion=1.8.1 2>&1 | tee gradle-build.log; then
+              break
+            fi
+            if [ "$attempt" = 3 ] || ! grep -Eq '429|Too Many Requests' gradle-build.log; then
+              exit 1
+            fi
+            sleep $((attempt * 30))
+          done
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/dist/dreame-aqua-advanced-v02.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/dist/dreame-aqua-advanced-v021.apk"
       - name: Verify package and signature
         run: |
-          APK=dist/dreame-aqua-advanced-v02.apk
+          APK=dist/dreame-aqua-advanced-v021.apk
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='dev.dreame.control.aquaadvanced'"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
-          (cd dist && sha256sum dreame-aqua-advanced-v02.apk > SHA256SUMS.txt)
+          (cd dist && sha256sum dreame-aqua-advanced-v021.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: aqua-advanced-v02
+          name: aqua-advanced-v021
           path: dist/*
           if-no-files-found: error
