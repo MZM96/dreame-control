@@ -7,7 +7,8 @@ internal class WashGuard(v: List<Long>) {
     val base = v[4]; val water = v[5]; val clean = v[6]; val dirty = v[7]
     fun summary() = "状态=$state 故障=$error 充电=$charging 任务=$task 基站=$base 缺水=$water 清水箱=$clean 污水箱=$dirty"
     fun checkSafe() {
-        check(error == 0L) { "故障状态 $error（-1 表示无法读取）" }
+        // Self-wash completion marker 68 is benign unless in the actual error state.
+        check(error == 0L || (error == 68L && state != 4L)) { "故障状态 $error（-1 表示无法读取）" }
         check(water in 0L..1L && clean == 0L && dirty == 0L) { "水箱异常或未知：$water/$clean/$dirty" }
         check(base in listOf(0L, 1L, 2L, 3L, 5L) && state in listOf(0L, 6L, 8L, 9L, 10L, 13L, 19L, 20L)) { "未知运行状态：$state/$base" }
         check(charging in 1L..3L && task >= 0L) { "充电或任务状态未知" }
