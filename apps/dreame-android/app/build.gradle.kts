@@ -40,7 +40,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.dreame.control"
+        applicationId = "dev.dreame.control.aquaadvanced"
         minSdk = 26
         targetSdk = 36
         // versionCode grows with each release: 1.2.3 becomes 10203.

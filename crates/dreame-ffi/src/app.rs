@@ -889,6 +889,10 @@ impl HomeRobot {
         Ok(())
     }
 
+    pub async fn wash_loop_guard(&self) -> Result<Vec<i64>> {
+        Ok(self.inner.robot().read_wash_loop_guard().await?)
+    }
+
     pub async fn station(&self, action: StationAction) -> Result<()> {
         let r = self.inner.robot();
         match action {

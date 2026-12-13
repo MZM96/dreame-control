@@ -62,6 +62,7 @@ data class Note(val text: String, val error: Boolean)
  */
 class Dreame(private val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val washLoopActive = MutableStateFlow(false)
     val prefs = Prefs(context)
     private val sessionFile = File(context.filesDir, "session.json").path
 
@@ -297,6 +298,7 @@ class Dreame(private val context: Context) {
      * it causes arrives through the listener.
      */
     fun send(what: String, block: suspend (HomeRobot) -> Unit) {
+        if (washLoopActive.value) return
         val r = robot ?: return
         _busy.value = _busy.value + what
         scope.launch {

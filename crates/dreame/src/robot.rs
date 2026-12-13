@@ -236,6 +236,18 @@ impl<L: Link> Robot<L> {
         Ok(s.clone())
     }
 
+    /// Read mandatory wash safety properties live, never from the cloud cache.
+    pub async fn read_wash_loop_guard(&self) -> Result<Vec<i64>> {
+        let ids = [(2, 1), (2, 2), (3, 2), (4, 7), (4, 25), (4, 41), (27, 1), (27, 2)]
+            .map(|(s, p)| PropId::new(s, p));
+        let result = self.link.read(&ids).await?;
+        Ok(ids.iter().map(|id| {
+            result.iter().find(|r| r.id == *id && r.code == 0)
+                .and_then(|r| r.value.as_ref()).and_then(|v| v.as_i64())
+                .unwrap_or(-1)
+        }).collect())
+    }
+
     // ---- commands ---------------------------------------------------------------------------
 
     /// Refuses a feature that discovery showed the robot does not have. Before discovery

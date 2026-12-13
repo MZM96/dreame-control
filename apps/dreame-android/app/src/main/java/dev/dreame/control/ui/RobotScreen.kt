@@ -69,7 +69,8 @@ fun RobotScreen(dreame: Dreame, onBack: () -> Unit) {
 
     val s = status ?: return
     val set = s.settings
-    val locked = busy.isNotEmpty()
+    val loopActive by dreame.washLoopActive.collectAsStateWithLifecycle()
+    val locked = busy.isNotEmpty() || loopActive
     fun changeNamed(what: String, v: SettingValue) = dreame.send(context.getString(R.string.busy_changing, what)) { it.setSetting(v) }
     fun change(what: Int, v: SettingValue) = changeNamed(context.getString(what), v)
 
@@ -167,6 +168,9 @@ fun RobotScreen(dreame: Dreame, onBack: () -> Unit) {
                             dreame.send(context.getString(R.string.busy_stop_drying)) { it.station(StationAction.STOP_DRYING) }
                         }
                     }
+                }
+                if (features.selfWash) {
+                    WashLoopPanel(dreame)
                 }
                 set.autoEmptyEvery?.let { n ->
                     Text(stringResource(R.string.auto_empty_every), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 12.dp))
