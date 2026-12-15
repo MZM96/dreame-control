@@ -125,6 +125,26 @@ class WashLoopService : Service() {
                     update(if (stopped()) "已停止后续集尘" else "已完成 ${dreame.washLoopProgress.value.completed} 次集尘")
                     return@launch
                 }
+                val research = dreame.washResearchEnabled.value
+                val researchStart = android.os.SystemClock.elapsedRealtime()
+                var lastResearch = -60_000L
+                suspend fun researchSample(round: Int, phase: String, s: WashGuard, force: Boolean = false, settings: Boolean = false) {
+                    if (!research) return
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - researchStart
+                    if (!force && elapsed - lastResearch < 15_000L) return
+                    lastResearch = elapsed
+                    val values = try {
+                        withTimeoutOrNull(5_000L) { r.washResearch(settings).joinToString(" ") } ?: "optional_timeout"
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { "optional_read_failed" }
+                    dreame.appendWashResearch("t=${elapsed / 1000}s round=$round phase=$phase state=${s.state} base=${s.base} error=${s.error} $values")
+                }
+                if (research) {
+                    dreame.washResearchLog.value = emptyList()
+                    val baseline = snapshot()
+                    researchSample(0, "settings", baseline, force = true, settings = true)
+                    researchSample(0, "baseline", baseline, force = true)
+                }
                 withTimeout(45 * 60_000L) {
                     repeat(target) { index ->
                         if (stopped()) return@withTimeout
@@ -145,18 +165,36 @@ class WashLoopService : Service() {
                         update("启动第 ${index + 1} / $target 轮")
                         withTimeout(25_000) { r.station(StationAction.WASH_MOP) }
                         val tracker = WashRoundTracker()
+                        var firstActive: Long? = null
+                        var firstReady: Long? = null
                         withTimeout(12 * 60_000L) {
                             val start = android.os.SystemClock.elapsedRealtime()
                             while (true) {
                                 delay(4_000)
                                 s = snapshot()
                                 val ended = tracker.observe(s)
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (s.washing()) {
+                                    if (firstActive == null) firstActive = now
+                                    firstReady = null
+                                } else if (tracker.seenWash && s.ready()) {
+                                    if (firstReady == null) firstReady = now
+                                } else {
+                                    firstReady = null
+                                }
+                                researchSample(index + 1, if (ended) "end" else if (s.washing()) "wash" else "transition", s, force = ended)
                                 if (!tracker.seenWash) check(android.os.SystemClock.elapsedRealtime() - start < 90_000L) { "未收到洗涤启动确认" }
                                 update(if (stopped()) "本轮结束后停止" else "第 ${index + 1} 轮：" + if (tracker.seenWash) "清洗中/确认结束" else "等待启动")
                                 if (ended) break
                             }
                         }
                         dreame.washLoopProgress.value = dreame.washLoopProgress.value.copy(completed = index + 1)
+                        if (research) {
+                            val a = firstActive
+                            val b = firstReady
+                            val seconds = if (a != null && b != null) ((b - a) / 1000).toString() else "unknown"
+                            dreame.appendWashResearch("round=${index + 1} observed_wash_seconds=$seconds (sampled estimate)")
+                        }
                         update("已完成 ${index + 1} 轮")
                         if (stopped()) return@withTimeout
                         if (index + 1 < target) delay(10_000)

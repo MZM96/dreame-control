@@ -63,6 +63,11 @@ data class Note(val text: String, val error: Boolean)
 class Dreame(private val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val washLoopActive = MutableStateFlow(false)
+    val washResearchEnabled = MutableStateFlow(false)
+    val washResearchLog = MutableStateFlow<List<String>>(emptyList())
+    fun appendWashResearch(line: String) {
+        washResearchLog.value = (washResearchLog.value + line).takeLast(240)
+    }
     val washLoopProgress = MutableStateFlow(WashLoopProgress())
     val washLoopStop = MutableStateFlow(false)
     val prefs = Prefs(context)

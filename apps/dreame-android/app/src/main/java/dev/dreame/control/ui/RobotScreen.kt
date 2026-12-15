@@ -171,6 +171,7 @@ fun RobotScreen(dreame: Dreame, onBack: () -> Unit) {
                 }
                 if (features.selfWash) {
                     WashLoopPanel(dreame)
+                    WashResearchPanel(dreame)
                 }
                 if (features.autoEmpty && features.selfWash) {
                     EmptyLoopPanel(dreame)

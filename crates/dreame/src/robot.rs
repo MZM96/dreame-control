@@ -260,6 +260,41 @@ impl<L: Link> Robot<L> {
         }).collect())
     }
 
+    /// Read only documented wash-related candidate properties. No arbitrary IDs, writes,
+    /// raw private strings, or inferred turbidity. Keep missing/error/non-numeric distinct.
+    pub async fn read_wash_research(&self, settings: bool) -> Result<Vec<String>> {
+        use dreame_model::codec::auto_switch::AutoSwitchSettings;
+        let pairs: &[(u16, u16)] = if settings {
+            &[(4, 46), (28, 6), (28, 8), (28, 22), (4, 50)]
+        } else {
+            &[(4, 16), (4, 54), (4, 61), (27, 5), (27, 8), (27, 15), (27, 27), (28, 22)]
+        };
+        let ids: Vec<_> = pairs.iter().map(|&(s,p)| PropId::new(s as _, p as _)).collect();
+        let results = self.link.read(&ids).await?;
+        Ok(pairs.iter().zip(ids.iter()).map(|(&(s,p), id)| {
+            let prefix = format!("{s}.{p}");
+            let Some(r) = results.iter().find(|r| r.id == *id) else { return format!("{prefix}=missing") };
+            if r.code != 0 { return format!("{prefix}=code:{}", r.code); }
+            let Some(v) = r.value.as_ref() else { return format!("{prefix}=no_value"); };
+            if (s,p) == (4,50) {
+                return match AutoSwitchSettings::decode(v) {
+                    Ok(a) => {
+                        let keys = ["SmartAutoWash", "SmartAutoMop", "SuperWash", "BackWashType"];
+                        let selected = keys.iter().map(|k| format!("{k}:{}", a.values.get(*k).map(|n|n.to_string()).unwrap_or_else(||"missing".into()))).collect::<Vec<_>>();
+                        format!("{prefix}={}", selected.join(","))
+                    }
+                    Err(_) => format!("{prefix}=non_decodable")
+                };
+            }
+            let value = match v {
+                RawValue::Float(n) if n.is_finite() => n.to_string(),
+                RawValue::Bool(b) => b.to_string(),
+                _ => v.as_i64().map(|n| n.to_string()).unwrap_or_else(|| "non_numeric".into())
+            };
+            format!("{prefix}={value}")
+        }).collect())
+    }
+
     // ---- commands ---------------------------------------------------------------------------
 
     /// Refuses a feature that discovery showed the robot does not have. Before discovery

@@ -29,7 +29,7 @@ internal fun WashLoopPanel(dreame: Dreame) {
     var reading by remember { mutableStateOf(false) }
     var count by remember { mutableStateOf(1) }
     var ask by remember { mutableStateOf(false) }
-    Section("高级滚筒清洗 V0.4（实验）")
+    Section("高级滚筒清洗 V0.5（实验）")
     Text("启动后可返回桌面、切换应用或锁屏，通知栏显示进度。请在现场监督。强制停止应用或系统终止进程后不会自动恢复。")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
         listOf(1, 3, 5).forEach { n ->
