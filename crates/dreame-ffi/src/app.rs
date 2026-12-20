@@ -902,6 +902,14 @@ impl HomeRobot {
     }
 
     pub async fn station(&self, action: StationAction) -> Result<()> {
+        self.station_loop(action).await?;
+        self.inner.after_command().await;
+        Ok(())
+    }
+
+    /// Send exactly one normal station command. Bounded loops verify fresh telemetry themselves,
+    /// so do not delay the command acknowledgement with a full UI refresh.
+    pub async fn station_loop(&self, action: StationAction) -> Result<()> {
         let r = self.inner.robot();
         match action {
             StationAction::EmptyBin => r.start_auto_empty().await?,
@@ -909,7 +917,6 @@ impl HomeRobot {
             StationAction::DryMop => r.station(StationOp::StartDrying).await?,
             StationAction::StopDrying => r.station(StationOp::StopDrying).await?,
         };
-        self.inner.after_command().await;
         Ok(())
     }
 

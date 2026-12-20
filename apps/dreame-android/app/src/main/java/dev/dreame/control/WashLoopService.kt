@@ -65,6 +65,7 @@ class WashLoopService : Service() {
             return START_NOT_STICKY
         }
         job = scope.launch {
+            var stage = "初始化"
             try {
                 fun assertDevice() {
                     check(dreame.robot === r) { "设备连接已更换" }
@@ -72,7 +73,13 @@ class WashLoopService : Service() {
                 fun stopped() = dreame.washLoopStop.value
                 suspend fun snapshot(): WashGuard {
                     assertDevice()
-                    return withTimeout(25_000) { WashGuard(r.washLoopGuard()) }.also {
+                    val fields = withTimeoutOrNull(25_000) { r.washLoopGuard() } ?: run {
+                        // One bounded read-only retry; no station command is resent.
+                        delay(1_000)
+                        assertDevice()
+                        withTimeout(15_000) { r.washLoopGuard() }
+                    }
+                    return WashGuard(fields).also {
                         assertDevice()
                         dreame.washLoopProgress.value = dreame.washLoopProgress.value.copy(diagnostic = it.summary())
                         it.checkSafe()
@@ -90,11 +97,14 @@ class WashLoopService : Service() {
                     withTimeout(15 * 60_000L) {
                         repeat(target) { index ->
                             if (stopped()) return@withTimeout
+                            stage = "第 ${index + 1} 次集尘前检查"
                             check(emptySnapshot().ready()) { "基站未就绪或集尘不可用" }
                             if (stopped()) return@withTimeout
                             assertDevice()
                             update("启动第 ${index + 1}/$target 次集尘")
-                            withTimeout(25_000) { r.station(StationAction.EMPTY_BIN) }
+                            stage = "第 ${index + 1} 次集尘指令"
+                            withTimeout(25_000) { r.stationLoop(StationAction.EMPTY_BIN) }
+                            stage = "第 ${index + 1} 次集尘完成确认"
                             val tracker = EmptyRoundTracker()
                             withTimeout(180_000L) {
                                 val start = android.os.SystemClock.elapsedRealtime()
@@ -112,6 +122,7 @@ class WashLoopService : Service() {
                             if (stopped()) return@withTimeout
                             if (index + 1 < target) {
                                 // Conservative experimental floor, not a manufacturer duty-cycle rating.
+                                stage = "第 ${index + 1} 次集尘后冷却"
                                 repeat(12) { tick ->
                                     if (stopped()) return@withTimeout
                                     update("冷却中 · 剩余 ${120 - tick * 10} 秒")
@@ -141,6 +152,7 @@ class WashLoopService : Service() {
                 }
                 if (research) {
                     dreame.washResearchLog.value = emptyList()
+                    stage = "清洗研究基线读取"
                     val baseline = snapshot()
                     researchSample(0, "settings", baseline, force = true, settings = true)
                     researchSample(0, "baseline", baseline, force = true)
@@ -148,29 +160,35 @@ class WashLoopService : Service() {
                 withTimeout(45 * 60_000L) {
                     repeat(target) { index ->
                         if (stopped()) return@withTimeout
+                        stage = "第 ${index + 1} 轮启动前检查"
                         var s = snapshot()
                         check(s.ready()) { "机器未在基站待机，或已有任务" }
                         if (stopped()) return@withTimeout
                         if (s.base == 2L) {
                             assertDevice()
                             update("停止本轮前的烘干")
-                            withTimeout(25_000) { r.station(StationAction.STOP_DRYING) }
+                            stage = "第 ${index + 1} 轮停止烘干指令"
+                            val stoppedAck = withTimeoutOrNull(25_000) { r.stationLoop(StationAction.STOP_DRYING); true } ?: false
+                            if (!stoppedAck) update("停止烘干回执超时；仅确认状态，不重发")
+                            stage = "第 ${index + 1} 轮确认烘干结束"
                             withTimeout(60_000) {
-                                do { delay(3_000); s = snapshot() } while (s.base == 2L)
+                                do { s = snapshot(); if (s.base == 2L) delay(3_000) } while (s.base == 2L)
                             }
                             check(s.ready() && s.base == 0L) { "烘干后未进入待机" }
                         }
                         if (stopped()) return@withTimeout
                         assertDevice()
                         update("启动第 ${index + 1} / $target 轮")
-                        withTimeout(25_000) { r.station(StationAction.WASH_MOP) }
+                        stage = "第 ${index + 1} 轮清洗指令"
+                        val washAck = withTimeoutOrNull(25_000) { r.stationLoop(StationAction.WASH_MOP); true } ?: false
+                        if (!washAck) update("清洗回执超时；仅观察是否已经启动，不重发")
                         val tracker = WashRoundTracker()
                         var firstActive: Long? = null
                         var firstReady: Long? = null
                         withTimeout(12 * 60_000L) {
                             val start = android.os.SystemClock.elapsedRealtime()
                             while (true) {
-                                delay(4_000)
+                                stage = if (tracker.seenWash) "第 ${index + 1} 轮清洗结束确认" else "第 ${index + 1} 轮清洗启动确认"
                                 s = snapshot()
                                 val ended = tracker.observe(s)
                                 val now = android.os.SystemClock.elapsedRealtime()
@@ -183,9 +201,10 @@ class WashLoopService : Service() {
                                     firstReady = null
                                 }
                                 researchSample(index + 1, if (ended) "end" else if (s.washing()) "wash" else "transition", s, force = ended)
-                                if (!tracker.seenWash) check(android.os.SystemClock.elapsedRealtime() - start < 90_000L) { "未收到洗涤启动确认" }
+                                if (!tracker.seenWash) check(android.os.SystemClock.elapsedRealtime() - start < 90_000L) { "未确认清洗启动；不会重发指令" }
                                 update(if (stopped()) "本轮结束后停止" else "第 ${index + 1} 轮：" + if (tracker.seenWash) "清洗中/确认结束" else "等待启动")
                                 if (ended) break
+                                delay(4_000)
                             }
                         }
                         dreame.washLoopProgress.value = dreame.washLoopProgress.value.copy(completed = index + 1)
@@ -200,22 +219,24 @@ class WashLoopService : Service() {
                         if (index + 1 < target) delay(10_000)
                     }
                     if (stopped()) return@withTimeout
+                    stage = "最终烘干前检查"
                     val last = snapshot()
                     if (stopped()) return@withTimeout
                     check(last.ready()) { "最后一轮后基站状态变化；未启动烘干" }
                     if (last.base == 0L) {
                         assertDevice()
-                        withTimeout(25_000) { r.station(StationAction.DRY_MOP) }
+                        stage = "最终烘干指令"
+                        withTimeout(25_000) { r.stationLoop(StationAction.DRY_MOP) }
                     }
                 }
                 update(if (stopped()) "已停止后续循环" else "完成 ${dreame.washLoopProgress.value.completed} 轮，已保留或请求烘干")
             } catch (e: TimeoutCancellationException) {
-                update("超时：已停止后续指令，请查看机器状态")
+                update("超时（$stage）：已停止后续指令，请查看机器状态")
             } catch (e: CancellationException) {
                 update("后台任务已取消，不再发送指令")
                 throw e
             } catch (e: Exception) {
-                update(if (e is IllegalStateException) "已停止：${e.message ?: "状态不符合要求"}" else "读取或发送失败：已停止后续指令")
+                update(if (e is IllegalStateException) "已停止：${e.message ?: "状态不符合要求"}" else "读取或发送失败（$stage）：已停止后续指令")
             } finally {
                 stopSelf()
             }
