@@ -88,7 +88,13 @@ class WashLoopService : Service() {
                 if (empty) {
                     suspend fun emptySnapshot(): EmptyGuard {
                         assertDevice()
-                        return withTimeout(25_000) { EmptyGuard(r.emptyLoopGuard()) }.also {
+                        val fields = withTimeoutOrNull(25_000) { r.emptyLoopGuard() } ?: run {
+                            // One bounded retry of telemetry only; never repeat an empty command.
+                            delay(1_000)
+                            assertDevice()
+                            withTimeout(15_000) { r.emptyLoopGuard() }
+                        }
+                        return EmptyGuard(fields).also {
                             assertDevice()
                             dreame.washLoopProgress.value = dreame.washLoopProgress.value.copy(diagnostic = it.summary())
                             it.checkSafe()
@@ -103,12 +109,14 @@ class WashLoopService : Service() {
                             assertDevice()
                             update("启动第 ${index + 1}/$target 次集尘")
                             stage = "第 ${index + 1} 次集尘指令"
-                            withTimeout(25_000) { r.stationLoop(StationAction.EMPTY_BIN) }
-                            stage = "第 ${index + 1} 次集尘完成确认"
+                            val emptyAck = withTimeoutOrNull(25_000) { r.stationLoop(StationAction.EMPTY_BIN); true } ?: false
+                            if (!emptyAck) update("集尘回执超时；仅观察实际集尘状态，不重发")
+                            stage = "第 ${index + 1} 次集尘启动确认"
                             val tracker = EmptyRoundTracker()
                             withTimeout(180_000L) {
                                 val start = android.os.SystemClock.elapsedRealtime()
                                 while (true) {
+                                    stage = if (tracker.seenActive) "第 ${index + 1} 次集尘结束确认" else "第 ${index + 1} 次集尘启动确认"
                                     val s = emptySnapshot()
                                     val done = tracker.observe(s)
                                     if (!tracker.seenActive) check(android.os.SystemClock.elapsedRealtime() - start < 45_000L) { "未确认集尘启动；不重发" }
